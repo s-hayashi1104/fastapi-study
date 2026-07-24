@@ -10,6 +10,11 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+### 依存関係ファイルについて
+
+- `requirements.txt` — 直接使うライブラリのみ（人間が管理する用）
+- `requirements.lock.txt` — 間接依存も含めた全ライブラリをバージョン固定（`pip freeze` で生成）。環境を完全に再現したいときは `pip install -r requirements.lock.txt` を使う。
+
 ## 起動
 
 ```bash
