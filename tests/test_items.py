@@ -146,3 +146,29 @@ def test_create_with_invalid_body_returns_422(client):
     # （関数の中に入る前に FastAPI が自動でチェックする自動バリデーション）
     res = client.post("/items", json={"name": "本", "price": "high"})
     assert res.status_code == 422
+
+
+# ---- フィールド制約（Field によるバリデーション）-----------------
+
+def test_create_with_zero_price_returns_422(client):
+    # price は gt=0（0より大きい）制約。0 は許されない。
+    res = client.post("/items", json={"name": "本", "price": 0})
+    assert res.status_code == 422
+
+
+def test_create_with_negative_price_returns_422(client):
+    # マイナス価格も弾かれる。
+    res = client.post("/items", json={"name": "本", "price": -100})
+    assert res.status_code == 422
+
+
+def test_create_with_empty_name_returns_422(client):
+    # name は min_length=1。空文字は許されない。
+    res = client.post("/items", json={"name": "", "price": 100})
+    assert res.status_code == 422
+
+
+def test_put_also_validates(client):
+    # PUT の入力も同じ ItemCreate なので、同様に制約が効く。
+    res = client.put("/items/1", json={"name": "本", "price": -5})
+    assert res.status_code == 422
