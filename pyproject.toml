@@ -19,3 +19,8 @@ init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
 
+
+[tool.pytest.ini_options]
+# リポジトリルートを import パスに追加し、素の `pytest` でも
+# `from app.xxx import ...` が解決できるようにする。
+pythonpath = ["."]
