@@ -1,5 +1,5 @@
 from fastapi import FastAPI, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="FastAPI Study", version="0.2.0")
 
@@ -7,10 +7,14 @@ app = FastAPI(title="FastAPI Study", version="0.2.0")
 # ---- スキーマ定義 -------------------------------------------------
 
 class ItemCreate(BaseModel):
-    """新規作成・更新で受け取る入力データ。"""
-    name: str
-    price: float
-    is_offer: bool = False
+    """新規作成・更新で受け取る入力データ。
+
+    Field でフィールドごとの制約を宣言する。制約に反する入力は
+    関数に入る前に FastAPI/Pydantic が弾き、422 を返す。
+    """
+    name: str = Field(min_length=1, max_length=100, description="商品名")
+    price: float = Field(gt=0, description="価格（0より大きい）")
+    is_offer: bool = Field(default=False, description="セール対象かどうか")
 
 
 class Item(ItemCreate):
