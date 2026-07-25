@@ -24,7 +24,6 @@ class Item(ItemCreate):
 # 本来は DB を使うが、学習用に辞書で代用する。
 # キー: item_id, 値: Item
 items: dict[int, Item] = {}
-_next_id = 1
 
 
 # ---- エンドポイント -----------------------------------------------
@@ -51,11 +50,11 @@ def get_item(item_id: int):
 
 @app.post("/items", response_model=Item, status_code=201)
 def create_item(payload: ItemCreate):
-    """新規作成。自動採番した id を付けて保存する。"""
-    global _next_id
-    item = Item(id=_next_id, **payload.model_dump())
-    items[item.id] = item
-    _next_id += 1
+    """新規作成。既存の最大 id + 1 を採番するので、
+    PUT で作られた id とも衝突せず、既存を上書きしない。"""
+    new_id = max(items) + 1 if items else 1
+    item = Item(id=new_id, **payload.model_dump())
+    items[new_id] = item
     return item
 
 
