@@ -8,33 +8,64 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-# app 本体と、データストアである items 辞書を import する。
-# items は main.py のモジュールレベルで定義されたグローバル変数（同じ辞書オブジェクトを共有する）。
-from app.main import app, items
+from app.database import Base, get_db
+from app.main import app
+
+# ---- テスト専用データベース --------------------------------------
+# 本番用の app.db（ファイル）ではなく、テスト用にインメモリ SQLite を使う。
+# StaticPool を指定すると、全セッションが「同じ1つのインメモリ接続」を共有する。
+# （インメモリ DB は接続ごとに別物になってしまうため、共有させる必要がある）
+test_engine = create_engine(
+    "sqlite://",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+TestingSessionLocal = sessionmaker(bind=test_engine, autoflush=False, autocommit=False)
+
+
+def _override_get_db():
+    """本番の get_db の代わりに、テスト用 DB のセッションを払い出す。
+
+    本番の get_db と同じく、エラー時は rollback してから close する。
+    （挙動をそろえておかないと、テストで通っても本番で違う結果になりうる）
+    """
+    db = TestingSessionLocal()
+    try:
+        yield db
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+# FastAPI の依存性オーバーライド機能で、get_db をテスト用に差し替える。
+# これで本番 DB に触れずにテストできる。
+app.dependency_overrides[get_db] = _override_get_db
 
 
 # ---- fixture（前処理・後処理・部品）------------------------------
 
 @pytest.fixture(autouse=True)
 def clear_store():
-    """各テストの前後でデータストアを空にして、テスト間の独立性を保つ。
+    """各テストの前後で DB を初期化して、テスト間の独立性を保つ。
 
-    - items はグローバル変数なので、放っておくとテストをまたいで中身が残り、
-      前のテストの残骸で次のテストが失敗してしまう。それを防ぐのが目的。
+    - テストをまたいでデータが残ると、前のテストの残骸で次が失敗する。それを防ぐ。
     - autouse=True なので、全テストに自動適用される（各テストで呼ぶ必要なし）。
 
     【yield の意味】この関数はジェネレーター。pytest が次のように使う:
-        1. yield の手前を実行  → items.clear()（テスト前の準備）
+        1. yield の手前を実行  → create_all（空のテーブルを用意）
         2. yield で一時停止している間に、pytest が test_* 本体を実行
-        3. yield の後ろを実行  → items.clear()（テスト後の片付け）
+        3. yield の後ろを実行  → drop_all（テーブルごと破棄して後片付け）
       これが「テストの数だけ」繰り返される。
     """
-    # items = {} ではなく items.clear() を使う点が重要。
-    # main.py と同じ辞書オブジェクトの「中身」を空にしたいから（変数の付け替えではない）。
-    items.clear()   # ① テスト前：まっさらにする
-    yield           # ② ここで pytest が test_* を実行する（中断点）
-    items.clear()   # ③ テスト後：後片付け
+    Base.metadata.create_all(bind=test_engine)   # ① テスト前：テーブルを作る
+    yield                                        # ② ここで pytest が test_* を実行する
+    Base.metadata.drop_all(bind=test_engine)     # ③ テスト後：テーブルを破棄
 
 
 @pytest.fixture
@@ -172,3 +203,51 @@ def test_put_also_validates(client):
     # PUT の入力も同じ ItemCreate なので、同様に制約が効く。
     res = client.put("/items/1", json={"name": "本", "price": -5})
     assert res.status_code == 422
+
+
+# ---- トランザクション（バッチ作成の原子性）-----------------------
+# POST /items/batch は複数件を「1トランザクション」で作成する。
+# 全部成功して確定するか、1件も残らないか（all or nothing）を確認する。
+
+def test_batch_creates_all_items(client):
+    # 正常系: 重複が無ければ全件まとめて作成され、201 が返る。
+    res = client.post("/items/batch", json=[
+        {"name": "A", "price": 1},
+        {"name": "B", "price": 2},
+        {"name": "C", "price": 3},
+    ])
+    assert res.status_code == 201
+    assert len(res.json()) == 3
+    # DB にも 3 件そろって保存されている。
+    assert len(client.get("/items").json()) == 3
+
+
+def test_batch_with_duplicate_name_rolls_back_everything(client):
+    # 異常系: バッチ内に重複名があると 400 で中断する。
+    # 重複は 3件目。1・2件目は add 済みだが commit していないので確定しない。
+    res = client.post("/items/batch", json=[
+        {"name": "A", "price": 1},
+        {"name": "B", "price": 2},
+        {"name": "A", "price": 3},   # ← A が重複 → 400 で中断
+    ])
+    assert res.status_code == 400
+    assert "Duplicate name" in res.json()["detail"]
+    # ★原子性の確認: 途中まで add したはずの A・B も含めて、1件も残っていない。
+    assert client.get("/items").json() == []
+
+
+def test_batch_failure_does_not_affect_existing_data(client):
+    # 事前に1件だけ正規ルートで作っておく（これは確定済み）。
+    client.post("/items", json={"name": "既存", "price": 100})
+    assert len(client.get("/items").json()) == 1
+
+    # 失敗するバッチを投げても、既存の確定済みデータには影響しない。
+    res = client.post("/items/batch", json=[
+        {"name": "X", "price": 1},
+        {"name": "X", "price": 2},   # 重複 → 400
+    ])
+    assert res.status_code == 400
+    # 既存の1件はそのまま、バッチ分（X）は1件も入っていない。
+    remaining = client.get("/items").json()
+    assert len(remaining) == 1
+    assert remaining[0]["name"] == "既存"

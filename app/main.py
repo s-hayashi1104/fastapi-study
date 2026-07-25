@@ -1,10 +1,19 @@
-from fastapi import FastAPI, HTTPException, Response
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-app = FastAPI(title="FastAPI Study", version="0.2.0")
+from app.database import Base, engine, get_db
+from app.models import ItemORM
+
+app = FastAPI(title="FastAPI Study", version="0.3.0")
+
+# アプリ起動時にテーブルを作成する（存在しなければ CREATE TABLE を発行）。
+# 学習用の簡易手順。実務ではマイグレーションツール(Alembic)で管理する。
+Base.metadata.create_all(bind=engine)
 
 
-# ---- スキーマ定義 -------------------------------------------------
+# ---- スキーマ定義（API の入出力の形）-----------------------------
 
 class ItemCreate(BaseModel):
     """新規作成・更新で受け取る入力データ。
@@ -21,30 +30,9 @@ class Item(ItemCreate):
     """レスポンスで返すデータ。入力に id を足したもの。"""
     id: int
 
-
-# ---- 簡易データストア（メモリ上） ---------------------------------
-# 本来は DB を使うが、学習用に辞書で代用する。
-# キー: item_id, 値: Item
-items: dict[int, Item] = {}
-
-
-# ---- ストア操作ヘルパー -------------------------------------------
-
-def _store_item(item_id: int, payload: ItemCreate) -> Item:
-    """指定 id で Item を組み立ててストアに保存し、保存した Item を返す。
-
-    create（POST）と upsert（PUT）で共通の「作って保存する」処理を集約する。
-    """
-    item = Item(id=item_id, **payload.model_dump())
-    items[item_id] = item
-    return item
-
-
-def _next_id() -> int:
-    """新しい id を採番する。既存の最大 id + 1 を返すので、
-    POST でも PUT で作られた id と衝突せず、既存を上書きしない。"""
-    # items（辞書）をそのまま条件に使うと、Python は「空かどうか」で真偽を判断する。つまり items が空でなければ +1 空なら 1 にする。ちなみにmax() は空のものに使うとエラーになる
-    return max(items) + 1 if items else 1
+    # from_attributes=True で、ORM オブジェクト（ItemORM）の属性から
+    # 直接 Pydantic モデルを組み立てられるようにする。
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ---- エンドポイント -----------------------------------------------
@@ -55,43 +43,90 @@ def read_root():
 
 
 @app.get("/items", response_model=list[Item])
-def list_items():
+def list_items(db: Session = Depends(get_db)):
     """登録されている全アイテムを一覧で返す。"""
-    return list(items.values())
+    return db.scalars(select(ItemORM)).all()
 
 
 @app.get("/items/{item_id}", response_model=Item)
-def get_item(item_id: int):
+def get_item(item_id: int, db: Session = Depends(get_db)):
     """1件取得。存在しなければ 404 を返す。"""
-    item = items.get(item_id)
+    item = db.get(ItemORM, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Item not found")
     return item
 
 
 @app.post("/items", response_model=Item, status_code=201)
-def create_item(payload: ItemCreate):
-    """新規作成。衝突しない id を採番して保存する。"""
-    return _store_item(_next_id(), payload)
+def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
+    """新規作成。id は DB が自動採番する（アプリ側で採番しない）。"""
+    item = ItemORM(**payload.model_dump())
+    db.add(item)
+    db.commit()
+    db.refresh(item)  # DB が採番した id を item に反映させる
+    return item
+
+
+@app.post("/items/batch", response_model=list[Item], status_code=201)
+def create_items_batch(payloads: list[ItemCreate], db: Session = Depends(get_db)):
+    """複数アイテムをまとめて作成する（トランザクションの原子性デモ）。
+
+    全件を add したあと、最後に「1回だけ」commit する。
+    途中で問題（バッチ内の名前重複）を見つけたら commit せずに中断するので、
+    既に add 済みのものも含めて 1件も確定しない = 全部成功 or 0件（all or nothing）。
+    エラー時の巻き戻しは get_db の except（rollback）が担当する。
+    """
+    seen_names: set[str] = set()
+    created: list[ItemORM] = []
+    for payload in payloads:
+        # バッチ内で名前が重複していたら、その時点で 400 で中断する。
+        # commit 前なので、ここまでに add したものは確定していない。
+        if payload.name in seen_names:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate name in batch: {payload.name}",
+            )
+        seen_names.add(payload.name)
+        item = ItemORM(**payload.model_dump())
+        db.add(item)
+        created.append(item)
+
+    db.commit()  # ここに到達したときだけ、全件まとめて確定する
+    for item in created:
+        db.refresh(item)  # DB が採番した id を反映
+    return created
 
 
 @app.put("/items/{item_id}", response_model=Item)
-def upsert_item(item_id: int, payload: ItemCreate, response: Response):
+def upsert_item(item_id: int, payload: ItemCreate, response: Response,
+                db: Session = Depends(get_db)):
     """upsert（無ければ作成、あれば更新）。
 
     - 既存を更新した場合 -> 200 OK
     - 新規に作成した場合 -> 201 Created
     """
-    is_new = item_id not in items
-    item = _store_item(item_id, payload)
-    response.status_code = 201 if is_new else 200
+    item = db.get(ItemORM, item_id)
+    if item is None:
+        # 指定された id で新規作成
+        item = ItemORM(id=item_id, **payload.model_dump())
+        db.add(item)
+        response.status_code = 201
+    else:
+        # 既存レコードのフィールドを更新
+        for key, value in payload.model_dump().items():
+            setattr(item, key, value)
+        response.status_code = 200
+    db.commit()
+    db.refresh(item)
     return item
 
 
 @app.delete("/items/{item_id}", status_code=204)
-def delete_item(item_id: int):
+def delete_item(item_id: int, db: Session = Depends(get_db)):
     """削除。存在しなければ 404 を返す。成功時は本文なし(204)。"""
-    if item_id not in items:
+    item = db.get(ItemORM, item_id)
+    if item is None:
         raise HTTPException(status_code=404, detail="Item not found")
-    del items[item_id]
+    db.delete(item)
+    db.commit()
     return None
