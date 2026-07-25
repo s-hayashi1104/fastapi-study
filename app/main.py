@@ -1,5 +1,3 @@
-from typing import Optional
-
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
@@ -26,6 +24,25 @@ class Item(ItemCreate):
 items: dict[int, Item] = {}
 
 
+# ---- ストア操作ヘルパー -------------------------------------------
+
+def _store_item(item_id: int, payload: ItemCreate) -> Item:
+    """指定 id で Item を組み立ててストアに保存し、保存した Item を返す。
+
+    create（POST）と upsert（PUT）で共通の「作って保存する」処理を集約する。
+    """
+    item = Item(id=item_id, **payload.model_dump())
+    items[item_id] = item
+    return item
+
+
+def _next_id() -> int:
+    """新しい id を採番する。既存の最大 id + 1 を返すので、
+    POST でも PUT で作られた id と衝突せず、既存を上書きしない。"""
+    # items（辞書）をそのまま条件に使うと、Python は「空かどうか」で真偽を判断する。つまり items が空でなければ +1 空なら 1 にする。ちなみにmax() は空のものに使うとエラーになる
+    return max(items) + 1 if items else 1
+
+
 # ---- エンドポイント -----------------------------------------------
 
 @app.get("/")
@@ -50,12 +67,8 @@ def get_item(item_id: int):
 
 @app.post("/items", response_model=Item, status_code=201)
 def create_item(payload: ItemCreate):
-    """新規作成。既存の最大 id + 1 を採番するので、
-    PUT で作られた id とも衝突せず、既存を上書きしない。"""
-    new_id = max(items) + 1 if items else 1
-    item = Item(id=new_id, **payload.model_dump())
-    items[new_id] = item
-    return item
+    """新規作成。衝突しない id を採番して保存する。"""
+    return _store_item(_next_id(), payload)
 
 
 @app.put("/items/{item_id}", response_model=Item)
@@ -66,8 +79,7 @@ def upsert_item(item_id: int, payload: ItemCreate, response: Response):
     - 新規に作成した場合 -> 201 Created
     """
     is_new = item_id not in items
-    item = Item(id=item_id, **payload.model_dump())
-    items[item_id] = item
+    item = _store_item(item_id, payload)
     response.status_code = 201 if is_new else 200
     return item
 
