@@ -5,6 +5,8 @@ main.py から app.include_router() で本体に取り込む。
 将来 users や orders が増えても、ここと同じ要領でファイルを足すだけでよい。
 """
 
+from collections.abc import Sequence
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,13 +21,13 @@ router = APIRouter(prefix="/items", tags=["items"])
 
 
 @router.get("", response_model=list[Item])
-def list_items(db: Session = Depends(get_db)):
+def list_items(db: Session = Depends(get_db)) -> Sequence[ItemORM]:
     """登録されている全アイテムを一覧で返す。"""
     return db.scalars(select(ItemORM)).all()
 
 
 @router.get("/{item_id}", response_model=Item)
-def get_item(item_id: int, db: Session = Depends(get_db)):
+def get_item(item_id: int, db: Session = Depends(get_db)) -> ItemORM:
     """1件取得。存在しなければ 404 を返す。"""
     item = db.get(ItemORM, item_id)
     if item is None:
@@ -34,7 +36,7 @@ def get_item(item_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("", response_model=Item, status_code=201)
-def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
+def create_item(payload: ItemCreate, db: Session = Depends(get_db)) -> ItemORM:
     """新規作成。id は DB が自動採番する（アプリ側で採番しない）。"""
     item = ItemORM(**payload.model_dump())
     db.add(item)
@@ -44,7 +46,8 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)):
 
 
 @router.post("/batch", response_model=list[Item], status_code=201)
-def create_items_batch(payloads: list[ItemCreate], db: Session = Depends(get_db)):
+def create_items_batch(payloads: list[ItemCreate],
+                       db: Session = Depends(get_db)) -> list[ItemORM]:
     """複数アイテムをまとめて作成する（トランザクションの原子性デモ）。
 
     全件を add したあと、最後に「1回だけ」commit する。
@@ -75,7 +78,7 @@ def create_items_batch(payloads: list[ItemCreate], db: Session = Depends(get_db)
 
 @router.put("/{item_id}", response_model=Item)
 def upsert_item(item_id: int, payload: ItemCreate, response: Response,
-                db: Session = Depends(get_db)):
+                db: Session = Depends(get_db)) -> ItemORM:
     """upsert（無ければ作成、あれば更新）。
 
     - 既存を更新した場合 -> 200 OK
@@ -98,7 +101,7 @@ def upsert_item(item_id: int, payload: ItemCreate, response: Response,
 
 
 @router.delete("/{item_id}", status_code=204)
-def delete_item(item_id: int, db: Session = Depends(get_db)):
+def delete_item(item_id: int, db: Session = Depends(get_db)) -> None:
     """削除。存在しなければ 404 を返す。成功時は本文なし(204)。"""
     item = db.get(ItemORM, item_id)
     if item is None:

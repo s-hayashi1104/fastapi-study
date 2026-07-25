@@ -1,0 +1,26 @@
+[tool.mypy]
+python_version = "3.9"
+# Pydantic v2 のモデルを mypy が正しく理解できるようにするプラグイン。
+plugins = ["pydantic.mypy"]
+
+# --- 基本の厳しさ（まずは実用的なレベルから）---
+check_untyped_defs = true       # 型注釈のない関数の中身もチェックする
+warn_return_any = true          # Any を返している箇所を警告
+warn_redundant_casts = true     # 不要な cast を警告
+warn_unused_ignores = true      # 使われていない # type: ignore を警告
+no_implicit_optional = true     # =None の引数を暗黙で Optional にしない
+strict_equality = true          # 型が噛み合わない == 比較を警告
+
+# 段階的に厳しくするための項目（今回まず有効化する）
+disallow_untyped_defs = true    # すべての関数に型注釈を必須にする
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+
+[tool.pytest.ini_options]
+# リポジトリルートを import パスに追加し、素の `pytest` でも
+# `from app.xxx import ...` が解決できるようにする。
+pythonpath = ["."]
