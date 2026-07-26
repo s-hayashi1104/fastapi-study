@@ -1,0 +1,38 @@
+name: CI
+
+# push と Pull Request のたびに実行する。
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      # リポジトリのコードを取得する。
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ローカルと同じ Python 3.9 をセットアップし、pip キャッシュを有効化する。
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+          cache: pip
+
+      # 依存関係をインストールする（requirements.txt に mypy / httpx も含む）。
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 型チェック。pyproject.toml の [tool.mypy] 設定に従う。
+      - name: Type check (mypy)
+        run: mypy app
+
+      # テスト。pyproject.toml の pythonpath 設定で app パッケージが解決される。
+      - name: Run tests (pytest)
+        run: pytest -q
