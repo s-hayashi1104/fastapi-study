@@ -6,9 +6,11 @@ main.py から app.include_router() で本体に取り込む。
 """
 
 from collections.abc import Sequence
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -18,6 +20,21 @@ from app.schemas import Item, ItemCreate
 # prefix="/items" で、この router 内の全パスの先頭に /items が付く。
 # tags は Swagger UI 上でのグループ名。
 router = APIRouter(prefix="/items", tags=["items"])
+
+
+def _commit_or_conflict(db: Session) -> None:
+    """commit を試み、一意制約違反なら 409 Conflict に変換する。
+
+    sku の UNIQUE 制約に違反すると、DB は commit 時に IntegrityError を投げる。
+    そのままだと 500 になってしまうので、ここで捕まえて「重複」を意味する
+    409 に翻訳する。捕捉後はセッションが壊れた状態なので必ず rollback してから
+    HTTPException を送出する（rollback しないと以降の DB 操作が失敗する）。
+    """
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Item sku already exists")
 
 
 @router.get("", response_model=list[Item])
@@ -40,37 +57,44 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)) -> ItemORM:
     """新規作成。id は DB が自動採番する（アプリ側で採番しない）。"""
     item = ItemORM(**payload.model_dump())
     db.add(item)
-    db.commit()
+    _commit_or_conflict(db)  # sku が既存と重複していれば 409
     db.refresh(item)  # DB が採番した id を item に反映させる
     return item
 
 
 @router.post("/batch", response_model=list[Item], status_code=201)
-def create_items_batch(payloads: list[ItemCreate],
-                       db: Session = Depends(get_db)) -> list[ItemORM]:
+def create_items_batch(
+    payloads: Annotated[list[ItemCreate], Body(min_length=1)],
+    db: Session = Depends(get_db),
+) -> list[ItemORM]:
     """複数アイテムをまとめて作成する（トランザクションの原子性デモ）。
 
+    Body(min_length=1) で「最低1件」を要求する。空配列 [] は「作るものが無い」
+    ので 422 で弾く（何も作っていないのに 201 を返すのを防ぎ、201 は必ず
+    「1件以上作成された」を意味するようにする）。
+
     全件を add したあと、最後に「1回だけ」commit する。
-    途中で問題（バッチ内の名前重複）を見つけたら commit せずに中断するので、
+    途中で問題（バッチ内の sku 重複）を見つけたら commit せずに中断するので、
     既に add 済みのものも含めて 1件も確定しない = 全部成功 or 0件（all or nothing）。
     エラー時の巻き戻しは get_db の except（rollback）が担当する。
     """
-    seen_names: set[str] = set()
+    seen_skus: set[str] = set()
     created: list[ItemORM] = []
     for payload in payloads:
-        # バッチ内で名前が重複していたら、その時点で 400 で中断する。
+        # バッチ内で sku が重複していたら、その時点で 400 で中断する。
         # commit 前なので、ここまでに add したものは確定していない。
-        if payload.name in seen_names:
+        if payload.sku in seen_skus:
             raise HTTPException(
                 status_code=400,
-                detail=f"Duplicate name in batch: {payload.name}",
+                detail=f"Duplicate sku in batch: {payload.sku}",
             )
-        seen_names.add(payload.name)
+        seen_skus.add(payload.sku)
         item = ItemORM(**payload.model_dump())
         db.add(item)
         created.append(item)
 
-    db.commit()  # ここに到達したときだけ、全件まとめて確定する
+    _commit_or_conflict(db)  # ここに到達したときだけ、全件まとめて確定する
+                             # 既存データと sku が衝突していれば 409（全件ロールバック）
     for item in created:
         db.refresh(item)  # DB が採番した id を反映
     return created
@@ -95,7 +119,7 @@ def upsert_item(item_id: int, payload: ItemCreate, response: Response,
         for key, value in payload.model_dump().items():
             setattr(item, key, value)
         response.status_code = 200
-    db.commit()
+    _commit_or_conflict(db)  # 別レコードと sku が衝突していれば 409
     db.refresh(item)
     return item
 
