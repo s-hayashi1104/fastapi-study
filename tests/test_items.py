@@ -325,3 +325,66 @@ def test_put_rename_to_existing_sku_returns_409(client):
     assert res.json()["detail"] == "Item sku already exists"
     # id=2 の sku は変わっていない（更新はロールバックされた）。
     assert client.get("/items/2").json()["sku"] == "B"
+
+
+# ---- 追加: 未カバーだったエンドポイント / 分岐 / 境界 --------------
+
+def test_root_returns_greeting(client):
+    # ルートエンドポイント（/）の疎通確認。ここまで未テストだった。
+    res = client.get("/")
+    assert res.status_code == 200
+    assert res.json() == {"message": "Hello FastAPI"}
+
+
+def test_create_with_is_offer_true_is_stored(client):
+    # is_offer=True を明示的に送ると保存・返却される（既定 False を上書きできる確認）。
+    res = client.post(
+        "/items",
+        json={"sku": "OFF-1", "name": "セール品", "price": 500, "is_offer": True},
+    )
+    assert res.status_code == 201
+    assert res.json()["is_offer"] is True
+    assert client.get("/items/1").json()["is_offer"] is True
+
+
+def test_put_create_branch_conflicting_sku_returns_409(client):
+    # upsert の「新規作成側」(item is None) で sku が既存と衝突するケース。
+    # test_put_rename_to_existing_sku は「更新側(else)」なので、こちらは別分岐の検証。
+    client.post("/items", json={"sku": "A", "name": "A", "price": 1})  # id=1
+    # 存在しない id=99 に PUT → 新規作成を試みるが sku=A が既存と衝突 → 409。
+    res = client.put("/items/99", json={"sku": "A", "name": "別物", "price": 2})
+    assert res.status_code == 409
+    assert res.json()["detail"] == "Item sku already exists"
+    # 衝突したので id=99 は作られていない（ロールバック）。
+    assert client.get("/items/99").status_code == 404
+    assert len(client.get("/items").json()) == 1
+
+
+def test_put_update_change_sku_to_new_value_returns_200(client):
+    # 一意フィールドである sku を、衝突しない新しい値へ正当に変更できること。
+    # （409 を出しすぎて正当な更新まで塞いでいないことを守る正常系テスト）
+    client.post("/items", json={"sku": "OLD", "name": "n", "price": 1})  # id=1
+    res = client.put("/items/1", json={"sku": "NEW", "name": "n", "price": 1})
+    assert res.status_code == 200
+    assert res.json()["sku"] == "NEW"
+    assert client.get("/items/1").json()["sku"] == "NEW"
+
+
+def test_create_with_empty_sku_returns_422(client):
+    # sku は min_length=1。空文字は許されない。
+    res = client.post("/items", json={"sku": "", "name": "本", "price": 100})
+    assert res.status_code == 422
+
+
+def test_create_with_too_long_sku_returns_422(client):
+    # sku は max_length=50。51 文字は許されない。
+    res = client.post("/items", json={"sku": "x" * 51, "name": "本", "price": 100})
+    assert res.status_code == 422
+
+
+def test_create_with_too_long_name_returns_422(client):
+    # name は max_length=100。101 文字は許されない。
+    res = client.post(
+        "/items", json={"sku": "LONGNAME", "name": "n" * 101, "price": 100},
+    )
+    assert res.status_code == 422
