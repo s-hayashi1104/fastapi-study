@@ -10,6 +10,9 @@ FastAPI を学習するためのリポジトリ。
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+
+# DB を最新スキーマにする（items テーブルなどを作成）
+alembic upgrade head
 ```
 
 ### 依存関係ファイルについて
@@ -38,6 +41,48 @@ uvicorn app.main:app --reload
 | POST | `/items/batch` | 複数アイテムを一括作成（全部成功 or 0件の原子性デモ）。成功時 201 |
 | PUT | `/items/{item_id}` | upsert（無ければ作成=201 / あれば更新=200） |
 | DELETE | `/items/{item_id}` | 削除。存在しなければ 404、成功時 204（本文なし） |
+
+## データベース / マイグレーション（Alembic）
+
+スキーマ（テーブル定義）は **Alembic マイグレーション**で管理する。
+`Base.metadata.create_all` は使わない（既存DBへの列追加などスキーマ変更を
+反映できないため）。マイグレーションファイルは `alembic/versions/` にあり、
+DBの現在位置は `alembic_version` テーブルで管理される。
+
+### よく使うコマンド
+
+```bash
+# DB を最新スキーマまで進める（初回のテーブル作成もこれ）
+alembic upgrade head
+
+# 現在のリビジョンを確認
+alembic current
+
+# 1つ前に戻す / 最初まで戻す
+alembic downgrade -1
+alembic downgrade base
+```
+
+### スキーマを変更したとき（モデルを編集したら）
+
+1. `app/models.py` を編集する（列の追加・変更など）
+2. モデルとDBの差分から新しいマイグレーションを自動生成する
+
+   ```bash
+   alembic revision --autogenerate -m "変更内容の説明"
+   ```
+
+3. 生成された `alembic/versions/*.py` を**必ず目で確認**して調整する
+   （autogenerate は万能ではない。特に SQLite は `ALTER TABLE` が限定的なため、
+   `env.py` で batch mode を有効にしてテーブル再作成方式で適用している）
+4. 反映する
+
+   ```bash
+   alembic upgrade head
+   ```
+
+接続先URLは `alembic/env.py` が `app.database.DATABASE_URL` から設定するため、
+`alembic.ini` にはURLを書かない（アプリと二重管理しない）。
 
 ## 開発
 
