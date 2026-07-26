@@ -14,6 +14,7 @@ class ItemCreate(BaseModel):
     Field でフィールドごとの制約を宣言する。制約に反する入力は
     関数に入る前に FastAPI/Pydantic が弾き、422 を返す。
     """
+    sku: str = Field(min_length=1, max_length=50, description="商品コード（業務上の一意キー）")
     name: str = Field(min_length=1, max_length=100, description="商品名")
     price: float = Field(gt=0, description="価格（0より大きい）")
     is_offer: bool = Field(default=False, description="セール対象かどうか")
