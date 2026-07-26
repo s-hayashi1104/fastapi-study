@@ -251,3 +251,47 @@ def test_batch_failure_does_not_affect_existing_data(client):
     remaining = client.get("/items").json()
     assert len(remaining) == 1
     assert remaining[0]["name"] == "既存"
+
+
+# ---- 一意制約（name の重複）------------------------------------
+# name には DB レベルの UNIQUE 制約がある。
+# - 同一バッチ内の重複 → コミット前にアプリが検知して 400（既存の挙動）
+# - 既存データとの重複 → コミット時に DB が弾き、409 Conflict に変換される
+
+def test_create_duplicate_name_returns_409(client):
+    # 1件目は成功。
+    assert client.post("/items", json={"name": "本", "price": 1200}).status_code == 201
+    # 同じ name を再度作成 → DB の UNIQUE 制約に違反 → 409。
+    res = client.post("/items", json={"name": "本", "price": 300})
+    assert res.status_code == 409
+    assert res.json()["detail"] == "Item name already exists"
+    # 重複作成は失敗しているので、件数は 1 件のまま。
+    assert len(client.get("/items").json()) == 1
+
+
+def test_batch_conflict_with_existing_name_returns_409(client):
+    # 事前に "既存" を1件作っておく（確定済み）。
+    client.post("/items", json={"name": "既存", "price": 100})
+    # バッチ内に重複は無いが、"既存" が既にDBにあるためコミット時に衝突 → 409。
+    res = client.post("/items/batch", json=[
+        {"name": "新規", "price": 1},
+        {"name": "既存", "price": 2},   # ← DB の既存レコードと衝突
+    ])
+    assert res.status_code == 409
+    assert res.json()["detail"] == "Item name already exists"
+    # 原子性: バッチは全件ロールバックされ、事前の "既存" 1件だけが残る。
+    remaining = client.get("/items").json()
+    assert len(remaining) == 1
+    assert remaining[0]["name"] == "既存"
+
+
+def test_put_rename_to_existing_name_returns_409(client):
+    # A(id=1), B(id=2) を作成。
+    client.post("/items", json={"name": "A", "price": 1})
+    client.post("/items", json={"name": "B", "price": 2})
+    # B を A に改名しようとすると、A と name が衝突 → 409。
+    res = client.put("/items/2", json={"name": "A", "price": 2})
+    assert res.status_code == 409
+    assert res.json()["detail"] == "Item name already exists"
+    # B の name は変わっていない（更新はロールバックされた）。
+    assert client.get("/items/2").json()["name"] == "B"

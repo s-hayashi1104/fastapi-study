@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -18,6 +19,21 @@ from app.schemas import Item, ItemCreate
 # prefix="/items" で、この router 内の全パスの先頭に /items が付く。
 # tags は Swagger UI 上でのグループ名。
 router = APIRouter(prefix="/items", tags=["items"])
+
+
+def _commit_or_conflict(db: Session) -> None:
+    """commit を試み、一意制約違反なら 409 Conflict に変換する。
+
+    name の UNIQUE 制約に違反すると、DB は commit 時に IntegrityError を投げる。
+    そのままだと 500 になってしまうので、ここで捕まえて「重複」を意味する
+    409 に翻訳する。捕捉後はセッションが壊れた状態なので必ず rollback してから
+    HTTPException を送出する（rollback しないと以降の DB 操作が失敗する）。
+    """
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Item name already exists")
 
 
 @router.get("", response_model=list[Item])
@@ -40,7 +56,7 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)) -> ItemORM:
     """新規作成。id は DB が自動採番する（アプリ側で採番しない）。"""
     item = ItemORM(**payload.model_dump())
     db.add(item)
-    db.commit()
+    _commit_or_conflict(db)  # name が既存と重複していれば 409
     db.refresh(item)  # DB が採番した id を item に反映させる
     return item
 
@@ -70,7 +86,8 @@ def create_items_batch(payloads: list[ItemCreate],
         db.add(item)
         created.append(item)
 
-    db.commit()  # ここに到達したときだけ、全件まとめて確定する
+    _commit_or_conflict(db)  # ここに到達したときだけ、全件まとめて確定する
+                             # 既存データと名前が衝突していれば 409（全件ロールバック）
     for item in created:
         db.refresh(item)  # DB が採番した id を反映
     return created
@@ -95,7 +112,7 @@ def upsert_item(item_id: int, payload: ItemCreate, response: Response,
         for key, value in payload.model_dump().items():
             setattr(item, key, value)
         response.status_code = 200
-    db.commit()
+    _commit_or_conflict(db)  # 別レコードと name が衝突していれば 409
     db.refresh(item)
     return item
 

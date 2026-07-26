@@ -18,6 +18,9 @@ class ItemORM(Base):
     # primary_key=True かつ Integer の主キーは、SQLite では自動採番される。
     # これまでアプリ側で max(items)+1 していた採番を DB に任せられる。
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # unique=True で「同じ name は1件まで」を DB レベルで保証する。
+    # アプリ側の事前チェックは同時実行だとすり抜ける（TOCTOU）ため、
+    # 最終的な一意性の保証は DB の制約に持たせるのが堅い。
+    name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
     price: Mapped[float] = mapped_column(Float, nullable=False)
     is_offer: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
