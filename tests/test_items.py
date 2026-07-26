@@ -196,6 +196,24 @@ def test_create_missing_sku_returns_422(client):
     assert res.status_code == 422
 
 
+def test_create_with_unknown_field_returns_422(client):
+    # extra="forbid" により、スキーマに無いフィールドは 422 で弾かれる。
+    # 例: is_offer のタイプミス（is_ofer）。既定挙動だと黙殺されて気づけない。
+    res = client.post(
+        "/items",
+        json={"sku": "X", "name": "本", "price": 100, "is_ofer": True},
+    )
+    assert res.status_code == 422
+
+
+def test_batch_with_unknown_field_returns_422(client):
+    # バッチの各要素も同じ ItemCreate なので、未知フィールドは 422 で弾かれる。
+    res = client.post("/items/batch", json=[
+        {"sku": "A", "name": "A", "price": 1, "color": "red"},  # color は未定義
+    ])
+    assert res.status_code == 422
+
+
 # ---- フィールド制約（Field によるバリデーション）-----------------
 
 def test_create_with_zero_price_returns_422(client):

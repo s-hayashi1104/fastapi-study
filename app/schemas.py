@@ -13,7 +13,14 @@ class ItemCreate(BaseModel):
 
     Field でフィールドごとの制約を宣言する。制約に反する入力は
     関数に入る前に FastAPI/Pydantic が弾き、422 を返す。
+
+    extra="forbid" で「スキーマに無いフィールド」も 422 で弾く。
+    既定（extra="ignore"）だと未知キーは黙って捨てられ、is_offer の
+    タイプミスのようなクライアント側の誤りに気づけない。入力を厳格化して
+    早期にエラーを表面化させる（多層防御 / ハードニング）。
     """
+    model_config = ConfigDict(extra="forbid")
+
     sku: str = Field(min_length=1, max_length=50, description="商品コード（業務上の一意キー）")
     name: str = Field(min_length=1, max_length=100, description="商品名")
     price: float = Field(gt=0, description="価格（0より大きい）")
