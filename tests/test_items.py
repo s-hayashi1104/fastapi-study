@@ -226,6 +226,13 @@ def test_put_also_validates(client):
 # POST /items/batch は複数件を「1トランザクション」で作成する。
 # 全部成功して確定するか、1件も残らないか（all or nothing）を確認する。
 
+def test_batch_empty_returns_422(client):
+    # 空バッチ [] は「作るものが無い」ので 422 で弾く（Body(min_length=1)）。
+    # 何も作っていないのに 201 を返さないための制約。
+    res = client.post("/items/batch", json=[])
+    assert res.status_code == 422
+
+
 def test_batch_creates_all_items(client):
     # 正常系: sku が重複しなければ全件まとめて作成され、201 が返る。
     res = client.post("/items/batch", json=[

@@ -6,8 +6,9 @@ main.py から app.include_router() で本体に取り込む。
 """
 
 from collections.abc import Sequence
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -62,9 +63,15 @@ def create_item(payload: ItemCreate, db: Session = Depends(get_db)) -> ItemORM:
 
 
 @router.post("/batch", response_model=list[Item], status_code=201)
-def create_items_batch(payloads: list[ItemCreate],
-                       db: Session = Depends(get_db)) -> list[ItemORM]:
+def create_items_batch(
+    payloads: Annotated[list[ItemCreate], Body(min_length=1)],
+    db: Session = Depends(get_db),
+) -> list[ItemORM]:
     """複数アイテムをまとめて作成する（トランザクションの原子性デモ）。
+
+    Body(min_length=1) で「最低1件」を要求する。空配列 [] は「作るものが無い」
+    ので 422 で弾く（何も作っていないのに 201 を返すのを防ぎ、201 は必ず
+    「1件以上作成された」を意味するようにする）。
 
     全件を add したあと、最後に「1回だけ」commit する。
     途中で問題（バッチ内の sku 重複）を見つけたら commit せずに中断するので、
