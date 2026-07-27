@@ -5,6 +5,8 @@ DB テーブルの定義（models.py の ItemORM）とは役割が違う。
 - models:  DB に保存する行の形
 """
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -28,8 +30,14 @@ class ItemCreate(BaseModel):
 
 
 class Item(ItemCreate):
-    """レスポンスで返すデータ。入力に id を足したもの。"""
+    """レスポンスで返すデータ。入力に id とタイムスタンプを足したもの。
+
+    created_at / updated_at はサーバ側で自動設定される読み取り専用の値。
+    入力用の ItemCreate には含めない（クライアントに指定させない）。
+    """
     id: int
+    created_at: datetime
+    updated_at: datetime
 
     # from_attributes=True で、ORM オブジェクト（ItemORM）の属性から
     # 直接 Pydantic モデルを組み立てられるようにする。

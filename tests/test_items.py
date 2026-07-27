@@ -11,6 +11,7 @@
 """
 
 import pytest
+from datetime import datetime
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -96,8 +97,12 @@ def test_create_returns_201_with_id(client):
     # POST /items は新規作成。成功すると 201 と、サーバーが採番した id 付きの Item が返る。
     res = client.post("/items", json={"sku": "BOOK-001", "name": "本", "price": 1200})
     assert res.status_code == 201
+    body = res.json()
+    # created_at/updated_at は動的値なので、存在を確認してから比較対象から外す。
+    assert "created_at" in body and "updated_at" in body
+    del body["created_at"], body["updated_at"]
     # is_offer は送っていないが、既定値 False が入る。price は float に変換され 1200.0 になる。
-    assert res.json() == {
+    assert body == {
         "id": 1, "sku": "BOOK-001", "name": "本", "price": 1200.0, "is_offer": False,
     }
 
@@ -137,7 +142,10 @@ def test_put_creates_new_returns_201(client):
     # 存在しない id=5 に PUT → 新規作成扱いで 201。
     res = client.put("/items/5", json={"sku": "PEN-001", "name": "ペン", "price": 100})
     assert res.status_code == 201
-    assert res.json() == {
+    body = res.json()
+    assert "created_at" in body and "updated_at" in body
+    del body["created_at"], body["updated_at"]
+    assert body == {
         "id": 5, "sku": "PEN-001", "name": "ペン", "price": 100.0, "is_offer": False,
     }
 
@@ -412,4 +420,40 @@ def test_create_with_too_long_name_returns_422(client):
     res = client.post(
         "/items", json={"sku": "LONGNAME", "name": "n" * 101, "price": 100},
     )
+    assert res.status_code == 422
+
+
+# ---- タイムスタンプ（created_at / updated_at）---------------------
+# サーバ側で自動設定される。created_at は作成時のみ、updated_at は更新のたびに変わる。
+
+def test_create_sets_timestamps(client):
+    # 作成時に created_at / updated_at が自動設定され、レスポンスに含まれる。
+    body = client.post("/items", json={"sku": "T1", "name": "n", "price": 1}).json()
+    assert "created_at" in body and "updated_at" in body
+    # ISO 形式の文字列としてパースできる（不正な形式なら例外になる）。
+    datetime.fromisoformat(body["created_at"])
+    datetime.fromisoformat(body["updated_at"])
+
+
+def test_update_advances_updated_at_but_not_created_at(client):
+    # 作成 → 更新で、updated_at は進み、created_at は変わらない。
+    created = client.post("/items", json={"sku": "T2", "name": "n", "price": 1}).json()
+    updated = client.put(
+        "/items/1", json={"sku": "T2", "name": "n2", "price": 2},
+    ).json()
+    c0 = datetime.fromisoformat(created["created_at"])
+    u0 = datetime.fromisoformat(created["updated_at"])
+    c1 = datetime.fromisoformat(updated["created_at"])
+    u1 = datetime.fromisoformat(updated["updated_at"])
+    assert c1 == c0            # created_at は不変
+    assert u1 > u0             # updated_at は前進（_utcnow のマイクロ秒精度で確実に変わる）
+
+
+def test_timestamps_not_accepted_from_client(client):
+    # created_at/updated_at はサーバ管理。ItemCreate は extra="forbid" なので、
+    # クライアントが送ると「未知フィールド」として 422 で弾かれる。
+    res = client.post("/items", json={
+        "sku": "T3", "name": "n", "price": 1,
+        "created_at": "2000-01-01T00:00:00",
+    })
     assert res.status_code == 422
