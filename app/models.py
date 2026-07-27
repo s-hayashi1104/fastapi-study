@@ -6,10 +6,22 @@ Pydantic の Item（API の入出力の形）とは別物であることに注�
 役割が違うので分けて定義する。
 """
 
-from sqlalchemy import Boolean, Float, Integer, String
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+
+
+def _utcnow() -> datetime:
+    """保存用の現在時刻（UTC・タイムゾーン無し）。
+
+    SQLite の DateTime 型はタイムゾーンを保持しないため、UTC の naive
+    datetime に統一して格納する。datetime.now(timezone.utc) はマイクロ秒
+    精度なので、作成直後の更新でも updated_at がきちんと変化する。
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class ItemORM(Base):
@@ -26,3 +38,18 @@ class ItemORM(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     price: Mapped[float] = mapped_column(Float, nullable=False)
     is_offer: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    # 作成/更新時刻（サーバ側で自動設定。クライアントからは入力させない）。
+    # - server_default=func.now(): DB 側の既定値。既存行への列追加時の埋め戻しにも効く。
+    # - default=_utcnow: ORM 経由の INSERT 時に Python 側で値を入れる（マイクロ秒精度）。
+    # - onupdate=_utcnow: ORM 経由の UPDATE のたびに updated_at を更新する。
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
