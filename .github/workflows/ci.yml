@@ -36,3 +36,13 @@ jobs:
       # テスト。pyproject.toml の pythonpath 設定で app パッケージが解決される。
       - name: Run tests (pytest)
         run: pytest -q
+
+      # マイグレーションが壊れていないか（空DBに最新まで適用できるか）を検証。
+      # alembic.ini の prepend_sys_path=. で app パッケージが解決される。
+      - name: Apply migrations (alembic upgrade head)
+        run: alembic upgrade head
+
+      # モデル定義とマイグレーションのズレ（drift）を検出する。
+      # 差分があると alembic check は非ゼロ終了し、CI が失敗する。
+      - name: Check migrations match models (alembic check)
+        run: alembic check
